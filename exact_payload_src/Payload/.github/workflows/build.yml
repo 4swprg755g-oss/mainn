@@ -1,0 +1,107 @@
+name: Build App3105 (UI + Preloaded AIM Patches)
+
+on:
+  push:
+    branches: [ "**" ]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-App3105-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+
+      - name: Build Xcode Project & Embed AIM Patches
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # 1. Tự động tìm thư mục chứa App3105.xcodeproj
+          PROJ_PATH=$(find . -name "App3105.xcodeproj" -type d | head -n 1 || true)
+          if [ -z "$PROJ_PATH" ]; then
+            echo "ERROR: Không tìm thấy App3105.xcodeproj trong repository!" >&2
+            exit 1
+          fi
+
+          PROJ_DIR=$(dirname "$PROJ_PATH")
+          echo "Tìm thấy App3105.xcodeproj tại: $PROJ_PATH"
+          cd "$PROJ_DIR"
+
+          PROJECT_NAME="App3105"
+          SCHEME_NAME="App3105"
+          BUILD_DIR="build"
+
+          rm -rf "$BUILD_DIR" Payload "$PROJECT_NAME.ipa"
+          mkdir -p "$BUILD_DIR"
+
+          # 2. Biên dịch giao diện mới từ mã nguồn Xcode
+          xcodebuild -project "$PROJECT_NAME.xcodeproj" \
+            -scheme "$SCHEME_NAME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$BUILD_DIR/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+          # 3. Tìm file .app đã build
+          APP_PATH=$(find "$BUILD_DIR/DerivedData/Build/Products/Release-iphoneos" -maxdepth 2 -name "*.app" -type d | head -n 1 || true)
+          if [ -z "$APP_PATH" ] || [ ! -d "$APP_PATH" ]; then
+            echo "ERROR: Built .app bundle not found in $BUILD_DIR/DerivedData" >&2
+            exit 1
+          fi
+
+          # 4. Đưa .app vào Payload và chép kèm các file AIM/CHAMS (.3105) có sẵn
+          mkdir -p "Payload/$PROJECT_NAME.app"
+          cp -Rp "$APP_PATH/." "Payload/$PROJECT_NAME.app/"
+
+          PATCH_SRC=""
+          if [ -d "PreloadedPatches" ]; then
+            PATCH_SRC="PreloadedPatches"
+          elif [ -d "3105_7_PATCH_IMPORT" ]; then
+            PATCH_SRC="3105_7_PATCH_IMPORT"
+          fi
+
+          if [ -n "$PATCH_SRC" ]; then
+            echo "Đang tích hợp các file patch từ: $PATCH_SRC"
+            mkdir -p "Payload/$PROJECT_NAME.app/PreloadedPatches"
+            cp -Rp "$PATCH_SRC/." "Payload/$PROJECT_NAME.app/PreloadedPatches/"
+            ls -lh "Payload/$PROJECT_NAME.app/PreloadedPatches/"
+          else
+            echo "CẢNH BÁO: Không tìm thấy thư mục PreloadedPatches hoặc 3105_7_PATCH_IMPORT." >&2
+          fi
+
+          if [ -f "Payload/$PROJECT_NAME.app/$PROJECT_NAME" ]; then
+            chmod 755 "Payload/$PROJECT_NAME.app/$PROJECT_NAME"
+          fi
+
+          # 5. Đóng gói IPA ở thư mục gốc của runner để Upload Artifact luôn thấy
+          if [ "$PROJ_DIR" = "." ]; then
+            zip -qry "$PROJECT_NAME.ipa" Payload -x "*.DS_Store" "__MACOSX/*"
+            unzip -tq "$PROJECT_NAME.ipa"
+            ls -lh "$PROJECT_NAME.ipa"
+          else
+            zip -qry "$GITHUB_WORKSPACE/$PROJECT_NAME.ipa" Payload -x "*.DS_Store" "__MACOSX/*"
+            unzip -tq "$GITHUB_WORKSPACE/$PROJECT_NAME.ipa"
+            ls -lh "$GITHUB_WORKSPACE/$PROJECT_NAME.ipa"
+          fi
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: "App3105-UI-AIM-IPA"
+          path: "App3105.ipa"
+          if-no-files-found: error
